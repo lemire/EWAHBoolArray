@@ -133,6 +133,7 @@ document.addEventListener('DOMContentLoaded',() => { initNavTree('index.html',''
 <li>Usage (Visual Studio under Windows)</li>
 <li>Quick code sample</li>
 <li>Example</li>
+<li>Other implementations</li>
 <li>Further reading</li>
 <li>Wrappers<ul>
 <li>Node/JavaScript wrapper</li>
@@ -222,6 +223,18 @@ Quick code sample</h1>
 Example</h1>
 <p>Please see <span class="tt">examples/example.cpp</span>. For an example with tabular data, please see <span class="tt">example2.cpp</span>.</p>
 <h1 class="doxsection"><a class="anchor" id="autotoc_md13"></a>
+Other implementations</h1>
+<p>EWAH is also available in other languages:</p>
+<ul>
+<li>C: <a href="https://github.com/lemire/cewah">cewah</a></li>
+<li>Java: <a href="https://github.com/lemire/javaewah">JavaEWAH</a></li>
+<li>C#: <a href="https://github.com/lemire/csharpewah">CSharpEWAH</a></li>
+<li>Go: <a href="https://github.com/lemire/goewah">goewah</a></li>
+<li>Rust: <a href="https://github.com/lemire/rsewah">rsewah</a></li>
+<li>Python: <a href="https://github.com/lemire/pyewah">pyewah</a></li>
+</ul>
+<p>The format is specified at <a href="https://github.com/lemire/ewah_format">ewah_format</a>, with test vectors.</p>
+<h1 class="doxsection"><a class="anchor" id="autotoc_md14"></a>
 Further reading</h1>
 <p>Please see</p>
 <ul>
@@ -229,18 +242,18 @@ Further reading</h1>
 <li>Daniel Lemire, Owen Kaser, Kamel Aouiche, Sorting improves word-aligned bitmap indexes. Data &amp; Knowledge Engineering 69 (1), pages 3-28, 2010. <a href="http://arxiv.org/abs/0901.3751">http://arxiv.org/abs/0901.3751</a></li>
 <li>Owen Kaser and Daniel Lemire, Compressed bitmap indexes: beyond unions and intersections, Software: Practice and Experience 46 (2), 2016. <a href="http://arxiv.org/abs/1402.4466">http://arxiv.org/abs/1402.4466</a></li>
 </ul>
-<h1 class="doxsection"><a class="anchor" id="autotoc_md14"></a>
+<h1 class="doxsection"><a class="anchor" id="autotoc_md15"></a>
 Wrappers</h1>
-<h2 class="doxsection"><a class="anchor" id="autotoc_md15"></a>
+<h2 class="doxsection"><a class="anchor" id="autotoc_md16"></a>
 Node/JavaScript wrapper</h2>
 <p>Dimitrios Vasilas wrote a <a href="https://github.com/dvasilas/node-bitmap-ewah">wrapper for JavaScript</a>.</p>
 <p>You can install it by typing: </p><pre class="fragment">    npm install -g node-gyp
     npm install node-bitmap-ewah
-</pre><h2 class="doxsection"><a class="anchor" id="autotoc_md16"></a>
+</pre><h2 class="doxsection"><a class="anchor" id="autotoc_md17"></a>
 Ruby wrapper</h2>
 <p>Josh Ferguson wrote a <a href="https://github.com/besquared/ewah-bitset/">wrapper for Ruby</a>. The implementation is packaged and installable as a ruby gem.</p>
 <p>You can install it by typing: </p><pre class="fragment">    gem install ewah-bitset
-</pre><h1 class="doxsection"><a class="anchor" id="autotoc_md17"></a>
+</pre><h1 class="doxsection"><a class="anchor" id="autotoc_md18"></a>
 Persistent storage</h1>
 <p>We provide read and write functions.</p>
 <p>We do not correct for the endianess. If you use both little endian and big endian machines, you should be careful. Thankfully, big endian hardware is vanishingly rare.</p>

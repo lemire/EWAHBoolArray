@@ -11,7 +11,7 @@ var searchData=
   ['sizeinbits_8',['sizeInBits',['../classewah_1_1_e_w_a_h_bool_array.html#aba5c323355b42ad471317ff17fdd2b60',1,'ewah::EWAHBoolArray']]],
   ['sizeinbytes_9',['sizeInBytes',['../classewah_1_1_e_w_a_h_bool_array.html#a3cdac35befecda0dd94b804248b474f4',1,'ewah::EWAHBoolArray']]],
   ['sizeondisk_10',['sizeOnDisk',['../classewah_1_1_e_w_a_h_bool_array.html#ab8f3e7d0bfbb32c44e548926897d5f8d',1,'ewah::EWAHBoolArray']]],
-  ['storage_11',['Persistent storage',['../index.html#autotoc_md17',1,'']]],
+  ['storage_11',['Persistent storage',['../index.html#autotoc_md18',1,'']]],
   ['studio_20under_20windows_12',['Usage (Visual Studio under Windows)',['../index.html#autotoc_md10',1,'']]],
   ['swap_13',['swap',['../classewah_1_1_e_w_a_h_bool_array.html#afa36daff5ae0dfef1e8d0928e54e1a6d',1,'ewah::EWAHBoolArray']]],
   ['systems_14',['Usage (Linux and Linux-like systems)',['../index.html#autotoc_md9',1,'']]]

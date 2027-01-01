@@ -12,10 +12,11 @@ var index =
     [ "Usage (Visual Studio under Windows)", "index.html#autotoc_md10", null ],
     [ "Quick code sample", "index.html#autotoc_md11", null ],
     [ "Example", "index.html#autotoc_md12", null ],
-    [ "Further reading", "index.html#autotoc_md13", null ],
-    [ "Wrappers", "index.html#autotoc_md14", [
-      [ "Node/JavaScript wrapper", "index.html#autotoc_md15", null ],
-      [ "Ruby wrapper", "index.html#autotoc_md16", null ]
+    [ "Other implementations", "index.html#autotoc_md13", null ],
+    [ "Further reading", "index.html#autotoc_md14", null ],
+    [ "Wrappers", "index.html#autotoc_md15", [
+      [ "Node/JavaScript wrapper", "index.html#autotoc_md16", null ],
+      [ "Ruby wrapper", "index.html#autotoc_md17", null ]
     ] ],
-    [ "Persistent storage", "index.html#autotoc_md17", null ]
+    [ "Persistent storage", "index.html#autotoc_md18", null ]
 ];

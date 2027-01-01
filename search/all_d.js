@@ -8,5 +8,6 @@ var searchData=
   ['operator_3d_5',['operator=',['../classewah_1_1_e_w_a_h_bool_array.html#a67ed4433b590ce38dcbf24c7311b8567',1,'ewah::EWAHBoolArray::operator=(const EWAHBoolArray &amp;x)'],['../classewah_1_1_e_w_a_h_bool_array.html#a5690a4b3f7341dcdcc2b938518db9142',1,'ewah::EWAHBoolArray::operator=(EWAHBoolArray &amp;&amp;x)']]],
   ['operator_3d_3d_6',['operator==',['../classewah_1_1_e_w_a_h_bool_array.html#a016138a6037ff061b17e931be4ab9d48',1,'ewah::EWAHBoolArray']]],
   ['operator_5e_7',['operator^',['../classewah_1_1_e_w_a_h_bool_array.html#a357e1917ef3ec396fde72c54d523feaf',1,'ewah::EWAHBoolArray']]],
-  ['operator_7c_8',['operator|',['../classewah_1_1_e_w_a_h_bool_array.html#a4a131166e4df8e01c5f66a3eb52cc685',1,'ewah::EWAHBoolArray']]]
+  ['operator_7c_8',['operator|',['../classewah_1_1_e_w_a_h_bool_array.html#a4a131166e4df8e01c5f66a3eb52cc685',1,'ewah::EWAHBoolArray']]],
+  ['other_20implementations_9',['Other implementations',['../index.html#autotoc_md13',1,'']]]
 ];

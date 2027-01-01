@@ -26,6 +26,15 @@ template <class uword> class EWAHBoolArrayRawIterator;
  * This is where compression
  * happens.
  * The underlying data structure is an STL vector.
+ *
+ * The encoding is canonical: two bitmaps having the same sizeInBits() and the
+ * same set bits have the same buffer (see getBuffer()). It is the same encoding
+ * as in the Java library (JavaEWAH). Complete words equal to 0 or ~0 are stored
+ * as runs, but a partial last word is always stored as a literal word. There
+ * are as few markers as possible.
+ *
+ * The functions addStreamOfDirtyWords, addStreamOfNegatedDirtyWords,
+ * setSizeInBits and the functions that read a buffer do not enforce it.
  */
 template <class uword = uint32_t> class EWAHBoolArray {
 public:
@@ -218,13 +227,13 @@ public:
   }
 
   /**
-   * computes the logical and with another compressed bitmap
+   * computes the logical and not with another compressed bitmap
    * answer goes into container
    * Running time complexity is proportional to the sum of the compressed
    * bitmap sizes.
    *
-   * The sizeInBits() of the result should be equal to that of the current
-   * bitmap irrespective of a.sizeInBits().
+   * The sizeInBits() of the result is the maximum of the sizeInBits() of the
+   * current bitmap and of a.sizeInBits().
    *
    */
   void logicalandnot(const EWAHBoolArray &a, EWAHBoolArray &container) const;
@@ -242,8 +251,8 @@ public:
    * Running time complexity is proportional to the sum of the compressed
    * bitmap sizes.
    *
-   * The sizeInBits() of the result should be equal to that of the current
-   * bitmap irrespective of a.sizeInBits().
+   * The sizeInBits() of the result is the maximum of the sizeInBits() of the
+   * current bitmap and of a.sizeInBits().
    *
    */
   EWAHBoolArray logicalandnot(const EWAHBoolArray &a) const {
@@ -371,6 +380,9 @@ public:
 
   /**
    * convenience method.
+   *
+   * If bitsthatmatter is smaller than the number of bits per word, then this
+   * must be the last word: we keep only its first bitsthatmatter bits.
    *
    * returns the number of words added (storage cost increase)
    */
@@ -653,7 +665,7 @@ public:
    * Apply the logical not operation on this bitmap.
    * Running time complexity is proportional to the compressed size of the
    *bitmap.
-   * The current bitmap is not modified.
+   * The current bitmap is replaced by its negation.
    *
    * This function takes into account the sizeInBits value.
    * You may need to call "padWithZeroes" to adjust the sizeInBits.
@@ -664,6 +676,10 @@ public:
    * set size in bits. This does not affect the compressed size. It
    * runs in constant time. This should not normally be used, except
    * as part of a deserialization process.
+   *
+   * It only changes the number of bits: the caller must make sure that it
+   * matches the content, and the encoding may no longer be canonical. See
+   * padWithZeroes to extend a bitmap.
    */
   inline void setSizeInBits(const size_t size) { sizeinbits = size; }
 
@@ -683,7 +699,27 @@ private:
   void assertWordCount(std::string message) const;
   void correctWordCount();
   size_t numberOfWords() const;
-  void normalizeEncoding();
+  // Set lastRLW after loading the buffer.
+  void locateLastMarker();
+  // If the last word is a literal word equal to 0 or ~0, move it to a run.
+  void packLastWord();
+  // The last word is partial and part of a run: make it a literal word.
+  void lastWordToLiteral();
+  // If the last word is partial, make sure that it is a literal word, and clear
+  // the bits that are beyond sizeinbits.
+  void maskLastWord();
+  // Same as fastaddStreamOfDirtyWords, optionally negating the words, but faster
+  // when there are many words.
+  void addLongStreamOfDirtyWords(const uword *v, size_t number,
+                                 const bool negated);
+  // Add many words, storing those equal to 0 or ~0 in runs.
+  void addLongStreamOfWords(const uword *v, const size_t number,
+                            const bool negated);
+  friend class BufferedRunningLengthWord<uword>;
+  // Whether the first word of the given marker belongs with our last marker.
+  bool canExtendWith(const uword marker) const;
+  // Rewrite the bitmap so that it is packed.
+  void repack();
   // private because does not increment the size in bits
   // returns the number of words added (storage cost increase)
   inline size_t addLiteralWord(const uword newdata);

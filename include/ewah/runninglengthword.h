@@ -328,6 +328,16 @@ public:
     }
     return index;
   }
+  // whether one of the next numWords literal words differs from the given word
+  bool literalsDifferFrom(uword word, size_t numWords) {
+    const uword *words = parent->dirtyWords();
+    for (size_t i = 0; i < numWords; ++i) {
+      if (words[i] != word)
+        return true;
+    }
+    return false;
+  }
+
   bool nonzero_discharge() {
     while (size() > 0) {
       // first run
@@ -335,7 +345,7 @@ public:
       if ((pl > 0) && (getRunningBit()))
         return true;
       size_t pd = getNumberOfLiteralWords();
-      if (pd > 0)
+      if (literalsDifferFrom(0, pd))
         return true;
       discardFirstWordsWithReload(static_cast<uword>(pl + pd));
     }
@@ -385,9 +395,10 @@ public:
       if (pd + index > max) {
         pd = max - index;
       }
-      if (pd > 0)
+      if (literalsDifferFrom(0, pd))
         return true;
       discardFirstWordsWithReload(static_cast<uword>(pl + pd));
+      index += pd;
     }
     return false;
   }
@@ -428,7 +439,7 @@ public:
       if (pd + index > max) {
         pd = max - index;
       }
-      if (pd > 0)
+      if (literalsDifferFrom(static_cast<uword>(~static_cast<uword>(0)), pd))
         return true;
       discardFirstWordsWithReload(static_cast<uword>(pl + pd));
       index += pd;
@@ -447,34 +458,31 @@ public:
     writePackedLiteralWords(numWords, container, true);
   }
 
+  // Words equal to 0 or ~0 are written as runs, the others are copied in bulk.
   void writePackedLiteralWords(size_t numWords, EWAHBoolArray<uword> &container,
                                bool negated) {
-    const uword ones = static_cast<uword>(~static_cast<uword>(0));
+    const uword *words = parent->dirtyWords();
+    if (numWords >= 16) {
+      container.addLongStreamOfWords(words, numWords, negated);
+      return;
+    }
     size_t i = 0;
     while (i < numWords) {
-      uword word = getLiteralWordAt(i);
-      if (negated)
-        word = static_cast<uword>(~word);
-      if ((word == 0) || (word == ones)) {
-        container.addWord(word);
+      const size_t start = i;
+      while ((i < numWords) && !isClean(words[i]))
         ++i;
-        continue;
-      }
-      size_t j = i + 1;
-      while (j < numWords) {
-        uword next = getLiteralWordAt(j);
-        if (negated)
-          next = static_cast<uword>(~next);
-        if ((next == 0) || (next == ones))
-          break;
-        ++j;
-      }
       if (negated)
-        container.addStreamOfNegatedDirtyWords(parent->dirtyWords() + i, j - i);
+        container.addStreamOfNegatedDirtyWords(words + start, i - start);
       else
-        container.fastaddStreamOfDirtyWords(parent->dirtyWords() + i, j - i);
-      i = j;
+        container.fastaddStreamOfDirtyWords(words + start, i - start);
+      for (; (i < numWords) && isClean(words[i]); ++i)
+        container.fastaddStreamOfEmptyWords((words[i] != 0) != negated, 1);
     }
+  }
+
+  // whether the word is 0 or ~0
+  static bool isClean(uword word) {
+    return static_cast<uword>(word + 1) <= 1;
   }
 
   void discardRunningWords() { RunningLength = 0; }

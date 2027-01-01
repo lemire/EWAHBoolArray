@@ -5,7 +5,8 @@ on: [push, pull_request]
 jobs:
   ci:
     name: windows-vs17
-    runs-on: windows-latest
+    # windows-latest no longer ships Visual Studio 2022
+    runs-on: windows-2022
     strategy:
       fail-fast: false
       matrix:

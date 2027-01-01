@@ -4,7 +4,9 @@ on: [push, pull_request]
 
 jobs:
   ubuntu-build:
-    runs-on: ubuntu-20.04
+    # GitHub retired the ubuntu-20.04 runners, so we use a container.
+    runs-on: ubuntu-latest
+    container: ubuntu:20.04
     strategy:
       fail-fast: false
       matrix:
@@ -13,16 +15,12 @@ jobs:
           - {cxx:                           , arch:                         } # default=gcc9
           - {cxx:                           , arch: -DCMAKE_CXX_FLAGS="-m32"} # default=gcc9
     steps:
-      - uses: actions/checkout@v2
-      - name: Setup cmake
-        uses: jwlawson/actions-setup-cmake@v1.4
-        with:
-          cmake-version: '3.11.x'
-      - name: install older compilers
+      - uses: actions/checkout@v4
+      - name: install compilers and cmake
         run: |
-          sudo -E dpkg --add-architecture i386
-          sudo -E apt-get update
-          sudo -E apt-get install -y g++-8 g++-8-multilib g++-multilib linux-libc-dev:i386 libc6:i386 libc6-dev:i386 libc6-dbg:i386
+          dpkg --add-architecture i386
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y cmake make g++ g++-8 g++-8-multilib g++-multilib linux-libc-dev:i386 libc6:i386 libc6-dev:i386 libc6-dbg:i386
       - name: Prepare build dir
         run: mkdir build
       - name: Configure

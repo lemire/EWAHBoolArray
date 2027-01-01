@@ -2,9 +2,11 @@
 #define EWAHASSERT
 #include "ewah/boolarray.h"
 #include "ewah/ewah.h"
+#include <algorithm>
 #include <fstream>
 #include <iostream>
 #include <map>
+#include <random>
 #include <sstream>
 #include <stdio.h>
 #include <stdlib.h>
@@ -1670,6 +1672,464 @@ template <class uword> bool arrayinit2d() {
   return true;
 }
 
+// The reference encoding, written from its definition without the library:
+// complete words equal to 0 or ~0 are in runs, a partial last word is a literal
+// word, and there are as few markers as possible.
+template <class uword>
+std::vector<uword> canonicalBuffer(const std::vector<bool> &bits) {
+  const size_t W = sizeof(uword) * 8;
+  const uword ones = static_cast<uword>(~static_cast<uword>(0));
+  const size_t maxrun = (static_cast<size_t>(1) << (W / 2)) - 1;
+  const size_t maxliterals = (static_cast<size_t>(1) << (W / 2 - 1)) - 1;
+  std::vector<uword> answer(1, 0);
+  size_t marker = 0;
+  size_t runlen = 0;
+  size_t literals = 0;
+  bool runbit = false;
+  for (size_t start = 0; start < bits.size(); start += W) {
+    uword w = 0;
+    for (size_t b = 0; (b < W) && (start + b < bits.size()); ++b) {
+      if (bits[start + b])
+        w = static_cast<uword>(w | (static_cast<uword>(1) << b));
+    }
+    const bool complete = start + W <= bits.size();
+    const bool inrun = complete && ((w == 0) || (w == ones));
+    const bool fits =
+        inrun ? (literals == 0) && ((runlen == 0) || (runbit == (w != 0))) &&
+                    (runlen < maxrun)
+              : literals < maxliterals;
+    if (!fits) {
+      marker = answer.size();
+      answer.push_back(0);
+      runlen = 0;
+      literals = 0;
+      runbit = false;
+    }
+    if (inrun) {
+      ++runlen;
+      runbit = (w != 0);
+    } else {
+      ++literals;
+      answer.push_back(w);
+    }
+    answer[marker] = static_cast<uword>(
+        static_cast<uword>(runbit ? 1 : 0) |
+        static_cast<uword>(static_cast<uword>(runlen) << 1) |
+        static_cast<uword>(static_cast<uword>(literals) << (W / 2 + 1)));
+  }
+  return answer;
+}
+
+template <class uword>
+bool isCanonical(const EWAHBoolArray<uword> &result,
+                 const std::vector<bool> &bits, const char *name) {
+  if ((result.sizeInBits() == bits.size()) &&
+      (result.getBuffer() == canonicalBuffer<uword>(bits)))
+    return true;
+  cout << testfailed << endl;
+  cout << "result is not canonical: " << name << endl;
+  return false;
+}
+
+// Same bits, but encoded (at random) without regard for packing. A partial last
+// word may be stored in a run, as in older versions of the library.
+template <class uword>
+EWAHBoolArray<uword> unpackedFromBits(const std::vector<bool> &bits,
+                                      std::mt19937 &rng) {
+  const size_t W = sizeof(uword) * 8;
+  EWAHBoolArray<uword> answer;
+  for (size_t start = 0; start < bits.size(); start += W) {
+    const size_t len = std::min(W, bits.size() - start);
+    uword w = 0;
+    size_t ones = 0;
+    for (size_t b = 0; b < len; ++b) {
+      if (bits[start + b]) {
+        w = static_cast<uword>(w | (static_cast<uword>(1) << b));
+        ++ones;
+      }
+    }
+    if ((ones == len) && (rng() % 2 == 0)) {
+      answer.addStreamOfEmptyWords(true, 1);
+    } else if (rng() % 2 == 0) {
+      answer.addStreamOfDirtyWords(&w, 1);
+    } else {
+      answer.addWord(w);
+    }
+  }
+  answer.setSizeInBits(bits.size());
+  return answer;
+}
+
+// The result of an operation must have a unique encoding: the buffer must
+// match, word for word, the reference encoding.
+template <class uword> bool testCanonicalEncoding() {
+  cout << "[testing CanonicalEncoding] sizeof(uword)=" << sizeof(uword) << endl;
+  typedef EWAHBoolArray<uword> bitmap;
+  const size_t W = sizeof(uword) * 8;
+  std::mt19937 rng(1234);
+  auto randomBits = [&]() {
+    std::vector<bool> bits;
+    const size_t segments = rng() % 6;
+    for (size_t s = 0; s < segments; ++s) {
+      // with 16-bit words, long segments overflow the marker counters
+      const size_t words = (rng() % 4 == 0) ? rng() % 600 : rng() % 5;
+      const size_t kind = rng() % 3;
+      for (size_t k = 0; k < words * W; ++k)
+        bits.push_back(kind == 2 ? (rng() % 2 == 0) : (kind == 1));
+    }
+    const bool tail = rng() % 2 == 0;
+    for (size_t k = rng() % W; k > 0; --k)
+      bits.push_back(tail);
+    return bits;
+  };
+  const auto &check = isCanonical<uword>;
+  for (int trial = 0; trial < 300; ++trial) {
+    std::vector<bool> x = randomBits();
+    std::vector<bool> y = (rng() % 8 == 0) ? x : randomBits();
+    const bitmap a = unpackedFromBits<uword>(x, rng);
+    const bitmap b = unpackedFromBits<uword>(y, rng);
+    std::vector<bool> negated(x);
+    negated.flip();
+
+    if (!check(a.logicalnot(), negated, "logicalnot"))
+      return false;
+    bitmap inplace(a);
+    inplace.inplace_logicalnot();
+    if (!check(inplace, negated, "inplace_logicalnot"))
+      return false;
+    if (x.size() > 0) {
+      stringstream ss;
+      a.write(ss);
+      bitmap loaded;
+      loaded.read(ss);
+      loaded.inplace_logicalnot();
+      if (!check(loaded, negated, "inplace_logicalnot after read"))
+        return false;
+    }
+    const bitmap *inputs[] = {&a, &b, &a};
+    if (!check(fast_logicalor<uword>(1, inputs), x, "fast_logicalor (1)"))
+      return false;
+
+    // An unpacked run of ones may have bits set beyond sizeInBits(), so
+    // binary operations get inputs that are free from such bits.
+    const size_t n = std::max(x.size(), y.size());
+    const bitmap ca = a.logicalor(a);
+    const bitmap cb = b.logicalor(b);
+    if (!check(ca, x, "logicalor with self"))
+      return false;
+    x.resize(n, false);
+    y.resize(n, false);
+    std::vector<bool> vand(n), vor(n), vxor(n), vandnot(n);
+    for (size_t k = 0; k < n; ++k) {
+      vand[k] = x[k] && y[k];
+      vor[k] = x[k] || y[k];
+      vxor[k] = x[k] != y[k];
+      vandnot[k] = x[k] && !y[k];
+    }
+    if (!check(ca.logicaland(cb), vand, "logicaland") ||
+        !check(ca.logicalor(cb), vor, "logicalor") ||
+        !check(ca.logicalxor(cb), vxor, "logicalxor") ||
+        !check(ca.logicalandnot(cb), vandnot, "logicalandnot"))
+      return false;
+    const bitmap *cleaninputs[] = {&ca, &cb, &ca};
+    if (!check(fast_logicalor<uword>(3, cleaninputs), vor,
+               "fast_logicalor (3)"))
+      return false;
+  }
+  return true;
+}
+
+// Random sequences of updates: the encoding must be canonical after each step.
+template <class uword> bool testCanonicalUpdates() {
+  cout << "[testing CanonicalUpdates] sizeof(uword)=" << sizeof(uword) << endl;
+  typedef EWAHBoolArray<uword> bitmap;
+  const size_t W = sizeof(uword) * 8;
+  std::mt19937 rng(4321);
+  for (int trial = 0; trial < 400; ++trial) {
+    std::vector<bool> bits;
+    bitmap a;
+    bool old = trial % 4 == 0;
+    if (old) {
+      // start from a bitmap that was written without regard for packing, as
+      // long as only the last word is at fault
+      const size_t words = rng() % 3;
+      bits.assign(words * W + rng() % W, rng() % 2 == 0);
+      if (words > 0)
+        a.addStreamOfEmptyWords(bits[0], words);
+      if (bits.size() % W != 0)
+        a.addStreamOfEmptyWords(bits[0], 1);
+      a.setSizeInBits(bits.size());
+    }
+    for (int step = 0; step < 15; ++step) {
+      const size_t n = bits.size();
+      const char *name = "";
+      switch (rng() % 10) {
+      case 0:
+      case 1: {
+        name = "set";
+        const size_t far = (rng() % 16 == 0) ? 300 * W : 3 * W;
+        const size_t i = n + rng() % far;
+        a.set(i);
+        bits.resize(i + 1, false);
+        bits[i] = true;
+        break;
+      }
+      case 2: {
+        name = "set (dense)";
+        const size_t k = 1 + rng() % (2 * W);
+        for (size_t i = n; i < n + k; ++i)
+          a.set(i);
+        bits.resize(n + k, true);
+        break;
+      }
+      case 3: {
+        name = "padWithZeroes";
+        bits.resize(n + 1 + rng() % (3 * W), false);
+        a.padWithZeroes(bits.size());
+        break;
+      }
+      case 4: {
+        name = "addWord";
+        bits.resize((n + W - 1) / W * W, false);
+        a.padWithZeroes(bits.size());
+        const size_t used = (rng() % 2 == 0) ? W : 1 + rng() % W;
+        uword w = static_cast<uword>(rng() * static_cast<uint64_t>(rng()));
+        if (rng() % 2 == 0)
+          w = static_cast<uword>(rng() % 2 == 0 ? 0 : ~static_cast<uword>(0));
+        a.addWord(w, static_cast<uint32_t>(used));
+        for (size_t b = 0; b < used; ++b)
+          bits.push_back(((w >> b) & 1) != 0);
+        break;
+      }
+      case 5:
+      case 6: {
+        name = "append";
+        bits.resize((n + W - 1) / W * W, false);
+        a.padWithZeroes(bits.size());
+        if (rng() % 8 == 0) {
+          a.append(a);
+          std::vector<bool> copy(bits);
+          bits.insert(bits.end(), copy.begin(), copy.end());
+          break;
+        }
+        bitmap x;
+        std::vector<bool> xbits;
+        const size_t segments = rng() % 4;
+        for (size_t s = 0; s < segments; ++s) {
+          const size_t words = (rng() % 6 == 0) ? rng() % 400 : rng() % 3;
+          const size_t kind = rng() % 3;
+          for (size_t k = 0; k < words * W; ++k)
+            xbits.push_back(kind == 2 ? rng() % 2 == 0 : kind == 1);
+        }
+        xbits.resize(xbits.size() + rng() % W, rng() % 2 == 0);
+        for (size_t i = 0; i < xbits.size(); ++i) {
+          if (xbits[i])
+            x.set(i);
+        }
+        x.padWithZeroes(xbits.size());
+        if (!isCanonical(x, xbits, "set and padWithZeroes"))
+          return false;
+        a.append(x);
+        bits.insert(bits.end(), xbits.begin(), xbits.end());
+        break;
+      }
+      case 7: {
+        name = "inplace_logicalnot";
+        a.inplace_logicalnot();
+        bits.flip();
+        break;
+      }
+      case 8: {
+        name = "binary operation";
+        // a run of ones that extends beyond sizeInBits() is not a valid input
+        if (old)
+          continue;
+        bitmap x;
+        std::vector<bool> xbits(rng() % (n + 2 * W), false);
+        const size_t gap = (rng() % 2 == 0) ? 2 : 2 * W;
+        for (size_t i = rng() % gap; i < xbits.size(); i += 1 + rng() % gap) {
+          x.set(i);
+          xbits[i] = true;
+        }
+        x.padWithZeroes(xbits.size());
+        const size_t m = std::max(n, xbits.size());
+        bits.resize(m, false);
+        xbits.resize(m, false);
+        const size_t op = rng() % 4;
+        bitmap r;
+        if (op == 0)
+          a.logicaland(x, r);
+        else if (op == 1)
+          a.logicalor(x, r);
+        else if (op == 2)
+          a.logicalxor(x, r);
+        else
+          a.logicalandnot(x, r);
+        for (size_t i = 0; i < m; ++i) {
+          const bool u = bits[i];
+          const bool v = xbits[i];
+          bits[i] = op == 0   ? (u && v)
+                    : op == 1 ? (u || v)
+                    : op == 2 ? (u != v)
+                              : (u && !v);
+        }
+        a.swap(r);
+        break;
+      }
+      default: {
+        name = "write and read";
+        stringstream ss;
+        a.write(ss);
+        std::vector<char> raw(a.sizeOnDisk());
+        a.write(raw.data(), raw.size());
+        bitmap b;
+        if (rng() % 2 == 0)
+          b.read(ss);
+        else
+          b.read(raw.data(), raw.size());
+        if (b != a) {
+          cout << testfailed << endl;
+          return false;
+        }
+        a.swap(b);
+        if (old)
+          continue; // reading does not change the encoding
+        break;
+      }
+      }
+      old = false;
+      if (!isCanonical(a, bits, name))
+        return false;
+      size_t count = 0;
+      for (size_t i = 0; i < bits.size(); ++i)
+        count += bits[i] ? 1 : 0;
+      if (a.numberOfOnes() != count)
+        return false;
+    }
+  }
+  return true;
+}
+
+// These buffers were generated with the Java library.
+template <class uword>
+bool checkBuffer(const EWAHBoolArray<uword> &bitmap,
+                 const std::vector<uword> &expected) {
+  if (bitmap.getBuffer() == expected)
+    return true;
+  cout << testfailed << endl;
+  cout << "the buffer differs from Java" << endl;
+  bitmap.debugprintout();
+  return false;
+}
+
+bool testSameAsJava() {
+  cout << "[testing SameAsJava]" << endl;
+  typedef EWAHBoolArray<uint64_t> bitmap;
+  auto make = [](const std::vector<size_t> &bits, size_t size) {
+    bitmap b;
+    for (size_t i : bits)
+      b.set(i);
+    b.padWithZeroes(size);
+    return b;
+  };
+  auto ones = [](size_t size) {
+    bitmap b;
+    for (size_t i = 0; i < size; ++i)
+      b.set(i);
+    return b;
+  };
+  typedef std::vector<uint64_t> buffer;
+  const uint64_t literal = UINT64_C(0x200000000);
+  bool ok = true;
+  ok &= checkBuffer(make({}, 0), buffer{0});
+  ok &= checkBuffer(make({}, 10), buffer{literal, 0});
+  ok &= checkBuffer(make({}, 64), buffer{2});
+  ok &= checkBuffer(make({}, 200), buffer{literal + 6, 0});
+  ok &= checkBuffer(make({3}, 64), buffer{literal, 8});
+  ok &= checkBuffer(make({3}, 70), buffer{2 * literal, 8, 0});
+  ok &= checkBuffer(make({3}, 200), buffer{literal, 8, literal + 4, 0});
+  ok &= checkBuffer(make({3, 80}, 81), buffer{2 * literal, 8, 0x10000});
+  ok &= checkBuffer(ones(10), buffer{literal, 0x3ff});
+  ok &= checkBuffer(ones(64), buffer{3});
+  ok &= checkBuffer(ones(70), buffer{literal + 3, 0x3f});
+  ok &= checkBuffer(ones(200), buffer{literal + 7, 0xff});
+  ok &= checkBuffer(make({3}, 70).logicalnot(),
+                    buffer{2 * literal, UINT64_C(0xfffffffffffffff7), 0x3f});
+  // around a full run of 32-bit words
+  typedef std::vector<uint32_t> buffer32;
+  auto zeros = [](size_t size) {
+    EWAHBoolArray<uint32_t> b;
+    b.padWithZeroes(size);
+    return b;
+  };
+  ok &= checkBuffer(zeros(2097120), buffer32{0x1fffe});
+  ok &= checkBuffer(zeros(2097121), buffer32{0x3fffe, 0});
+  ok &= checkBuffer(zeros(2097152), buffer32{0x1fffe, 2});
+  ok &= checkBuffer(zeros(2097153), buffer32{0x1fffe, 0x20002, 0});
+  return ok;
+}
+
+// We used to update the wrong marker after loading a bitmap.
+template <class uword> bool testReadThenUpdate() {
+  cout << "[testing ReadThenUpdate] sizeof(uword)=" << sizeof(uword) << endl;
+  const size_t next[] = {5001, 5000 + 8 * sizeof(uword), 9000};
+  for (size_t i : next) {
+    for (int overload = 0; overload < 2; ++overload) {
+      EWAHBoolArray<uword> b, c;
+      b.set(3);
+      b.set(700);
+      b.set(5000);
+      if (overload == 0) {
+        stringstream ss;
+        b.write(ss);
+        c.read(ss);
+      } else {
+        std::vector<char> raw(b.sizeOnDisk());
+        b.write(raw.data(), raw.size());
+        c.read(raw.data(), raw.size());
+      }
+      b.set(i);
+      c.set(i);
+      if ((c.getBuffer() != b.getBuffer()) ||
+          (c.toArray() != std::vector<size_t>{3, 700, 5000, i})) {
+        cout << testfailed << endl;
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+// A literal word may be zero: this matters when comparing bitmaps.
+template <class uword> bool testZeroLiterals() {
+  cout << "[testing ZeroLiterals] sizeof(uword)=" << sizeof(uword) << endl;
+  const size_t W = sizeof(uword) * 8;
+  for (size_t size = 1; size < 4 * W; ++size) {
+    for (size_t other = 1; other < 6 * W; other += 1 + other % 7) {
+      EWAHBoolArray<uword> a, b, ones;
+      a.padWithZeroes(size);
+      b.padWithZeroes(other);
+      for (size_t i = 0; i < other; ++i)
+        ones.set(i);
+      if ((a != b) || (b != a) || a.intersects(ones) || ones.intersects(a) ||
+          !a.empty() || (a == ones) || (ones == a)) {
+        cout << testfailed << endl;
+        cout << "sizes " << size << " " << other << endl;
+        return false;
+      }
+      a.inplace_logicalnot();
+      if (!a.intersects(ones) || !ones.intersects(a) ||
+          ((a == ones) != (size == other)) ||
+          ((ones == a) != (size == other))) {
+        cout << testfailed << endl;
+        cout << "sizes (ones) " << size << " " << other << endl;
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
 int main(int argc, char **argv) {
   std::string path = "tests/data/";
   if (argc > 1) {
@@ -1695,6 +2155,58 @@ int main(int argc, char **argv) {
     ++failures;
   }
   if (!testAndNotCompactionEWAHBoolArray<uint16_t>()) {
+    std::cout << failtext << __LINE__ << std::endl;
+    ++failures;
+  }
+  if (!testCanonicalEncoding<uint16_t>()) {
+    std::cout << failtext << __LINE__ << std::endl;
+    ++failures;
+  }
+  if (!testCanonicalEncoding<uint32_t>()) {
+    std::cout << failtext << __LINE__ << std::endl;
+    ++failures;
+  }
+  if (!testCanonicalEncoding<uint64_t>()) {
+    std::cout << failtext << __LINE__ << std::endl;
+    ++failures;
+  }
+  if (!testSameAsJava()) {
+    std::cout << failtext << __LINE__ << std::endl;
+    ++failures;
+  }
+  if (!testCanonicalUpdates<uint16_t>()) {
+    std::cout << failtext << __LINE__ << std::endl;
+    ++failures;
+  }
+  if (!testCanonicalUpdates<uint32_t>()) {
+    std::cout << failtext << __LINE__ << std::endl;
+    ++failures;
+  }
+  if (!testCanonicalUpdates<uint64_t>()) {
+    std::cout << failtext << __LINE__ << std::endl;
+    ++failures;
+  }
+  if (!testReadThenUpdate<uint16_t>()) {
+    std::cout << failtext << __LINE__ << std::endl;
+    ++failures;
+  }
+  if (!testReadThenUpdate<uint32_t>()) {
+    std::cout << failtext << __LINE__ << std::endl;
+    ++failures;
+  }
+  if (!testReadThenUpdate<uint64_t>()) {
+    std::cout << failtext << __LINE__ << std::endl;
+    ++failures;
+  }
+  if (!testZeroLiterals<uint16_t>()) {
+    std::cout << failtext << __LINE__ << std::endl;
+    ++failures;
+  }
+  if (!testZeroLiterals<uint32_t>()) {
+    std::cout << failtext << __LINE__ << std::endl;
+    ++failures;
+  }
+  if (!testZeroLiterals<uint64_t>()) {
     std::cout << failtext << __LINE__ << std::endl;
     ++failures;
   }

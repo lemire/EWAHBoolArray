@@ -259,64 +259,80 @@ template <class uword> bool EWAHBoolArray<uword>::set(size_t i) {
     return false;
   const size_t dist = (i + wordinbits) / wordinbits -
                       (sizeinbits + wordinbits - 1) / wordinbits;
-  sizeinbits = i + 1;
+  const uword bit = static_cast<uword>(static_cast<uword>(1)
+                                       << (i % wordinbits));
   if (dist > 0) { // easy
-    if (dist > 1) {
-      fastaddStreamOfEmptyWords(false, dist - 1);
-    }
-    addLiteralWord(
-        static_cast<uword>(static_cast<uword>(1) << (i % wordinbits)));
+    // if the last word was partial, it is now complete
+    if (RunningLengthWord<uword>::getNumberOfLiteralWords(buffer[lastRLW]) > 0)
+      packLastWord();
+    else if ((sizeinbits % wordinbits != 0) &&
+             RunningLengthWord<uword>::getRunningBit(buffer[lastRLW]))
+      lastWordToLiteral(); // not expected if the bitmap is canonical
+    sizeinbits = i + 1;
+    fastaddStreamOfEmptyWords(false, dist - 1);
+    addLiteralWord(bit);
     return true;
   }
-  RunningLengthWord<uword> lastRunningLengthWord(buffer[lastRLW]);
-  if (lastRunningLengthWord.getNumberOfLiteralWords() == 0) {
-    lastRunningLengthWord.setRunningLength(
-        static_cast<uword>(lastRunningLengthWord.getRunningLength() - 1));
-    addLiteralWord(
-        static_cast<uword>(static_cast<uword>(1) << (i % wordinbits)));
-    return true;
-  }
-  buffer[buffer.size() - 1] |=
-      static_cast<uword>(static_cast<uword>(1) << (i % wordinbits));
-  // check if we just completed a stream of 1s
-  if (buffer[buffer.size() - 1] == static_cast<uword>(~0)) {
-    // we remove the last dirty word
-    buffer[buffer.size() - 1] = 0;
-    buffer.resize(buffer.size() - 1);
-    lastRunningLengthWord.setNumberOfLiteralWords(static_cast<uword>(
-        lastRunningLengthWord.getNumberOfLiteralWords() - 1));
-    // next we add one clean word
-    addEmptyWord(true);
-  }
+  if (RunningLengthWord<uword>::getNumberOfLiteralWords(buffer[lastRLW]) == 0)
+    lastWordToLiteral(); // not expected if the bitmap is canonical
+  sizeinbits = i + 1;
+  buffer.back() = static_cast<uword>(buffer.back() | bit);
+  packLastWord(); // we may have completed a stream of 1s
   return true;
 }
 
 template <class uword> void EWAHBoolArray<uword>::inplace_logicalnot() {
-  size_t pointer(0), lastrlw(0);
-  while (pointer < buffer.size()) {
-    RunningLengthWord<uword> rlw(buffer[pointer]);
-    lastrlw = pointer; // we save this up
-    if (rlw.getRunningBit())
-      rlw.setRunningBit(false);
-    else
-      rlw.setRunningBit(true);
-    ++pointer;
-    for (size_t k = 0; k < rlw.getNumberOfLiteralWords(); ++k) {
-      buffer[pointer] = static_cast<uword>(~buffer[pointer]);
-      ++pointer;
+  if (buffer.empty())
+    return;
+  typedef RunningLengthWord<uword> RLW;
+  // A partial last word must be a literal word, even if it is equal to zero. So
+  // we put it aside, and use 1 in its place since it is neither 0 nor ~0.
+  const size_t used = sizeinbits % wordinbits;
+  const bool putaside =
+      (used != 0) && (RLW::getNumberOfLiteralWords(buffer[lastRLW]) > 0);
+  const uword lastword = buffer.back();
+  if (putaside)
+    buffer.back() = 1;
+  // The negation of a packed bitmap is packed. So we negate in place, and check
+  // along the way that the input is packed.
+  uword *const data = buffer.data();
+  const size_t buffersize = buffer.size();
+  bool packed = true;
+  size_t pointer = 0;
+  uword previous = 0; // previous marker, prior to negation
+  while (pointer < buffersize) {
+    const uword marker = data[pointer];
+    const uword runlen = RLW::getRunningLength(marker);
+    const size_t literals = RLW::getNumberOfLiteralWords(marker);
+    if (pointer > 0) {
+      const uword previousliterals = RLW::getNumberOfLiteralWords(previous);
+      // could a run, or a literal, have been stored with the previous marker?
+      const bool runok =
+          (previousliterals != 0) || (((previous ^ marker) & 1) != 0) ||
+          (RLW::getRunningLength(previous) == RLW::largestrunninglengthcount);
+      const bool literalok = previousliterals == RLW::largestliteralcount;
+      packed = packed && (RLW::size(previous) != 0) &&
+               (RLW::size(marker) != 0) && (runlen != 0 ? runok : literalok);
     }
-  }
-  if (sizeinbits % wordinbits != 0) {
-    RunningLengthWord<uword> rlw(buffer[lastrlw]);
-    const uword maskbogus = static_cast<uword>(
-        (static_cast<uword>(1) << (sizeinbits % wordinbits)) - 1);
-    if (rlw.getNumberOfLiteralWords() > 0) { // easy case
-      buffer[lastrlw + 1 + rlw.getNumberOfLiteralWords() - 1] &= maskbogus;
-    } else {
-      rlw.setRunningLength(rlw.getRunningLength() - 1);
-      addLiteralWord(maskbogus);
+    previous = marker;
+    RLW::setRunningBit(data[pointer],
+                       (runlen > 0) && !RLW::getRunningBit(marker));
+    uword *const words = data + pointer + 1;
+    uword clean = 0;
+    for (size_t k = 0; k < literals; ++k) {
+      const uword word = words[k];
+      clean = static_cast<uword>(
+          clean | static_cast<uword>(static_cast<uword>(word + 1) <= 1));
+      words[k] = static_cast<uword>(~word);
     }
+    packed = packed && (clean == 0);
+    pointer += 1 + literals;
   }
+  if (!packed)
+    repack();
+  if (putaside)
+    buffer.back() = static_cast<uword>(~lastword);
+  maskLastWord();
 }
 
 template <class uword> size_t EWAHBoolArray<uword>::numberOfWords() const {
@@ -416,64 +432,22 @@ std::vector<size_t> EWAHBoolArray<uword>::toArray() const {
 
 template <class uword>
 void EWAHBoolArray<uword>::logicalnot(EWAHBoolArray &x) const {
-  x.reset();
-  x.buffer.reserve(buffer.size());
-  EWAHBoolArrayRawIterator<uword> i = this->raw_iterator();
-  if (!i.hasNext())
-    return; // nothing to do
-  while (true) {
-    BufferedRunningLengthWord<uword> &rlw = i.next();
-    if (i.hasNext()) {
-      if (rlw.getRunningLength() > 0)
-        x.fastaddStreamOfEmptyWords(!rlw.getRunningBit(),
-                                    rlw.getRunningLength());
-      if (rlw.getNumberOfLiteralWords() > 0) {
-        const uword *dw = i.dirtyWords();
-        for (size_t k = 0; k < rlw.getNumberOfLiteralWords(); ++k) {
-          x.addLiteralWord(~dw[k]);
-        }
-      }
-    } else {
-      if (rlw.getNumberOfLiteralWords() == 0) {
-        if ((this->sizeinbits % wordinbits != 0) && !rlw.getRunningBit()) {
-          if (rlw.getRunningLength() > 1)
-            x.fastaddStreamOfEmptyWords(!rlw.getRunningBit(),
-                                        rlw.getRunningLength() - 1);
-          const uword maskbogus = static_cast<uword>(
-              (static_cast<uword>(1) << (this->sizeinbits % wordinbits)) - 1);
-          x.addLiteralWord(maskbogus);
-          break;
-        } else {
-          if (rlw.getRunningLength() > 0)
-            x.fastaddStreamOfEmptyWords(!rlw.getRunningBit(),
-                                        rlw.getRunningLength());
-          break;
-        }
-      }
-      if (rlw.getRunningLength() > 0)
-        x.fastaddStreamOfEmptyWords(!rlw.getRunningBit(),
-                                    rlw.getRunningLength());
-      const uword *dw = i.dirtyWords();
-      for (size_t k = 0; k + 1 < rlw.getNumberOfLiteralWords(); ++k) {
-        x.addLiteralWord(~dw[k]);
-      }
-      const uword maskbogus =
-          (this->sizeinbits % wordinbits != 0)
-              ? static_cast<uword>(
-                    (static_cast<uword>(1) << (this->sizeinbits % wordinbits)) -
-                    1)
-              : ~static_cast<uword>(0);
-      x.addLiteralWord(static_cast<uword>(
-          (~dw[rlw.getNumberOfLiteralWords() - 1]) & maskbogus));
-      break;
-    }
-  }
-  x.sizeinbits = this->sizeinbits;
+  x = *this;
+  x.inplace_logicalnot();
 }
 
 template <class uword>
 size_t EWAHBoolArray<uword>::addWord(const uword newdata,
                                      const uint32_t bitsthatmatter) {
+  if (bitsthatmatter < wordinbits) {
+    // a partial last word is always a literal word
+    if (bitsthatmatter == 0)
+      return 0;
+    sizeinbits += bitsthatmatter;
+    const uword mask =
+        static_cast<uword>((static_cast<uword>(1) << bitsthatmatter) - 1);
+    return addLiteralWord(static_cast<uword>(newdata & mask));
+  }
   sizeinbits += bitsthatmatter;
   if (newdata == 0) {
     return addEmptyWord(0);
@@ -497,6 +471,7 @@ inline void EWAHBoolArray<uword>::readBuffer(std::istream &in,
   buffer.resize(buffersize);
   if (buffersize > 0)
     in.read(reinterpret_cast<char *>(&buffer[0]), sizeof(uword) * buffersize);
+  locateLastMarker();
 }
 
 template <class uword>
@@ -574,6 +549,7 @@ size_t EWAHBoolArray<uword>::read(std::istream &in, const bool savesizeinbits) {
             static_cast<std::streamsize>(sizeof(uword) * buffersize));
     read += sizeof(uword) * buffersize;
   }
+  locateLastMarker();
   return read;
 }
 
@@ -604,11 +580,14 @@ size_t EWAHBoolArray<uword>::read(const char *in, size_t capacity,
   buffersize = static_cast<size_t>(tmp);
   buffer.resize(buffersize);
   if (buffersize > 0) {
-    if (capacity < sizeof(uword) * buffersize)
+    if (capacity < sizeof(uword) * buffersize) {
+      reset();
       return 0;
+    }
     memcpy(&buffer[0], in, sizeof(uword) * buffersize);
     read += sizeof(uword) * buffersize;
   }
+  locateLastMarker();
   return read;
 }
 
@@ -633,39 +612,27 @@ size_t EWAHBoolArray<uword>::addLiteralWord(const uword newdata) {
 
 template <class uword>
 size_t EWAHBoolArray<uword>::padWithZeroes(const size_t totalbits) {
-  size_t wordsadded = 0;
   if (totalbits <= sizeinbits)
-    return wordsadded;
-
-  size_t missingbits = totalbits - sizeinbits;
-
-  RunningLengthWord<uword> rlw(buffer[lastRLW]);
-  if (rlw.getNumberOfLiteralWords() > 0) {
-    // Consume trailing zeroes of trailing literal word (past sizeinbits)
-    size_t remain = sizeinbits % wordinbits;
-    if (remain > 0) // Is last word partial?
-    {
-      size_t avail = wordinbits - remain;
-      if (avail > 0) {
-        if (missingbits > avail) {
-          missingbits -= avail;
-        } else {
-          missingbits = 0;
-        }
-        sizeinbits += avail;
-      }
-    }
+    return 0;
+  const size_t oldsize = buffer.size();
+  const size_t used = sizeinbits % wordinbits;
+  if (used != 0) {
+    // we first fill the last word
+    if (RunningLengthWord<uword>::getNumberOfLiteralWords(buffer[lastRLW]) == 0)
+      lastWordToLiteral(); // not expected if the bitmap is canonical
+    sizeinbits += std::min(wordinbits - used, totalbits - sizeinbits);
+    if (sizeinbits % wordinbits == 0)
+      packLastWord();
   }
-
-  if (missingbits > 0) {
-    size_t wordstoadd = missingbits / wordinbits;
-    if ((missingbits % wordinbits) != 0)
-      ++wordstoadd;
-
-    wordsadded = addStreamOfEmptyWords(false, wordstoadd);
+  if (sizeinbits < totalbits) {
+    fastaddStreamOfEmptyWords(false, totalbits / wordinbits -
+                                         sizeinbits / wordinbits);
+    if (totalbits % wordinbits != 0)
+      addLiteralWord(0);
+    sizeinbits = totalbits;
   }
-  sizeinbits = totalbits;
-  return wordsadded;
+  // the buffer may shrink if the last word joins a run
+  return buffer.size() > oldsize ? buffer.size() - oldsize : 0;
 }
 
 /**
@@ -714,6 +681,88 @@ EWAHBoolArrayIterator<uword> EWAHBoolArray<uword>::uncompress() const {
 template <class uword>
 EWAHBoolArrayRawIterator<uword> EWAHBoolArray<uword>::raw_iterator() const {
   return EWAHBoolArrayRawIterator<uword>(*this);
+}
+
+template <class uword> void EWAHBoolArray<uword>::repack() {
+  EWAHBoolArray<uword> answer;
+  answer.buffer.reserve(buffer.size());
+  EWAHBoolArrayRawIterator<uword> i = raw_iterator();
+  while (i.hasNext()) {
+    BufferedRunningLengthWord<uword> &rlw = i.next();
+    answer.fastaddStreamOfEmptyWords(rlw.getRunningBit(),
+                                     rlw.getRunningLength());
+    rlw.writeLiteralWords(rlw.getNumberOfLiteralWords(), answer);
+  }
+  answer.sizeinbits = sizeinbits;
+  swap(answer);
+}
+
+template <class uword> void EWAHBoolArray<uword>::locateLastMarker() {
+  if (buffer.empty())
+    buffer.push_back(0);
+  lastRLW = 0;
+  size_t pointer = 0;
+  while (pointer < buffer.size()) {
+    lastRLW = pointer;
+    pointer += 1 + static_cast<size_t>(
+                       RunningLengthWord<uword>::getNumberOfLiteralWords(
+                           buffer[pointer]));
+  }
+}
+
+// The proofs directory has a machine-checked proof that the functions which
+// append words, or which modify the last word, keep the encoding canonical:
+// please keep proofs/EwahProofs/Model.lean in sync with this code.
+
+template <class uword> void EWAHBoolArray<uword>::packLastWord() {
+  RunningLengthWord<uword> rlw(buffer[lastRLW]);
+  const uword literals = rlw.getNumberOfLiteralWords();
+  if (literals == 0)
+    return;
+  const uword word = buffer.back();
+  if (!BufferedRunningLengthWord<uword>::isClean(word))
+    return;
+  rlw.setNumberOfLiteralWords(static_cast<uword>(literals - 1));
+  buffer.pop_back();
+  addEmptyWord(word != 0);
+}
+
+template <class uword> void EWAHBoolArray<uword>::lastWordToLiteral() {
+  RunningLengthWord<uword> rlw(buffer[lastRLW]);
+  const uword runlen = rlw.getRunningLength();
+  const bool ones = (runlen > 0) && rlw.getRunningBit();
+  if (runlen > 1) {
+    rlw.setRunningLength(static_cast<uword>(runlen - 1));
+  } else if (lastRLW == 0) {
+    buffer[0] = 0;
+  } else {
+    // The marker is no longer needed: the word belongs to the previous one.
+    size_t previous = 0;
+    size_t pointer = 0;
+    while (pointer < lastRLW) {
+      previous = pointer;
+      pointer += 1 + static_cast<size_t>(
+                         RunningLengthWord<uword>::getNumberOfLiteralWords(
+                             buffer[pointer]));
+    }
+    buffer.pop_back();
+    lastRLW = previous;
+  }
+  const uword mask = static_cast<uword>(
+      (static_cast<uword>(1) << (sizeinbits % wordinbits)) - 1);
+  addLiteralWord(ones ? mask : static_cast<uword>(0));
+}
+
+template <class uword> void EWAHBoolArray<uword>::maskLastWord() {
+  const size_t used = sizeinbits % wordinbits;
+  if (used == 0)
+    return;
+  if (RunningLengthWord<uword>::getNumberOfLiteralWords(buffer[lastRLW]) == 0) {
+    lastWordToLiteral();
+  } else {
+    const uword mask = static_cast<uword>((static_cast<uword>(1) << used) - 1);
+    buffer.back() = static_cast<uword>(buffer.back() & mask);
+  }
 }
 
 template <class uword>
@@ -774,22 +823,52 @@ template <class uword> void EWAHBoolArray<uword>::swap(EWAHBoolArray &x) {
 }
 
 template <class uword>
+bool EWAHBoolArray<uword>::canExtendWith(const uword marker) const {
+  typedef RunningLengthWord<uword> RLW;
+  const uword last = buffer[lastRLW];
+  if (RLW::getRunningLength(marker) == 0)
+    return RLW::getNumberOfLiteralWords(last) < RLW::largestliteralcount;
+  return (RLW::getNumberOfLiteralWords(last) == 0) &&
+         ((RLW::getRunningLength(last) == 0) ||
+          ((RLW::getRunningBit(last) == RLW::getRunningBit(marker)) &&
+           (RLW::getRunningLength(last) < RLW::largestrunninglengthcount)));
+}
+
+template <class uword>
 void EWAHBoolArray<uword>::append(const EWAHBoolArray &x) {
+  typedef RunningLengthWord<uword> RLW;
   if (sizeinbits % wordinbits == 0) {
-    // hoping for the best?
-    sizeinbits += x.sizeinbits;
-    ConstRunningLengthWord<uword> lRLW(buffer[lastRLW]);
-    if ((lRLW.getRunningLength() == 0) &&
-        (lRLW.getNumberOfLiteralWords() == 0)) {
-      // it could be that the running length word is empty, in such a case,
-      // we want to get rid of it!
-      lastRLW = x.lastRLW + buffer.size() - 1;
-      buffer.resize(buffer.size() - 1);
-      buffer.insert(buffer.end(), x.buffer.begin(), x.buffer.end());
-    } else {
-      lastRLW = x.lastRLW + buffer.size();
-      buffer.insert(buffer.end(), x.buffer.begin(), x.buffer.end());
+    if (x.sizeinbits == 0)
+      return;
+    if ((&x == this) ||
+        ((x.sizeinbits % wordinbits != 0) &&
+         (RLW::getNumberOfLiteralWords(x.buffer[x.lastRLW]) == 0))) {
+      // We cannot read from the bitmap that we modify. Also, a partial last
+      // word must be a literal word: we fix the copy, and not the result, so
+      // that the cost does not depend on the size of the current bitmap.
+      EWAHBoolArray<uword> copy(x);
+      copy.maskLastWord();
+      append(copy);
+      return;
     }
+    // Merge markers as long as their words belong to our last marker...
+    size_t pointer = 0;
+    while ((pointer < x.buffer.size()) && canExtendWith(x.buffer[pointer])) {
+      const uword marker = x.buffer[pointer];
+      const size_t literals = RLW::getNumberOfLiteralWords(marker);
+      fastaddStreamOfEmptyWords(RLW::getRunningBit(marker),
+                                RLW::getRunningLength(marker));
+      fastaddStreamOfDirtyWords(x.buffer.data() + pointer + 1, literals);
+      pointer += 1 + literals;
+    }
+    // ... and copy the others.
+    if (pointer < x.buffer.size()) {
+      lastRLW = buffer.size() + x.lastRLW - pointer;
+      buffer.insert(buffer.end(),
+                    x.buffer.begin() + static_cast<std::ptrdiff_t>(pointer),
+                    x.buffer.end());
+    }
+    sizeinbits += x.sizeinbits;
   } else {
     std::stringstream ss;
     ss << "This should really not happen! You are trying to append to a bitmap "
@@ -1066,6 +1145,59 @@ void EWAHBoolArray<uword>::fastaddStreamOfDirtyWords(const uword *v,
 }
 
 template <class uword>
+void EWAHBoolArray<uword>::addLongStreamOfDirtyWords(const uword *v,
+                                                     size_t number,
+                                                     const bool negated) {
+  typedef RunningLengthWord<uword> RLW;
+  while (number > 0) {
+    size_t literals = RLW::getNumberOfLiteralWords(buffer[lastRLW]);
+    if (literals == RLW::largestliteralcount) {
+      buffer.push_back(0);
+      lastRLW = buffer.size() - 1;
+      literals = 0;
+    }
+    const size_t room = static_cast<size_t>(RLW::largestliteralcount) - literals;
+    const size_t count = number < room ? number : room;
+    RLW::setNumberOfLiteralWords(buffer[lastRLW],
+                                 static_cast<uword>(literals + count));
+    buffer.insert(buffer.end(), v, v + count);
+    if (negated) {
+      uword *const added = buffer.data() + (buffer.size() - count);
+      for (size_t k = 0; k < count; ++k)
+        added[k] = static_cast<uword>(~added[k]);
+    }
+    v += count;
+    number -= count;
+  }
+}
+
+template <class uword>
+void EWAHBoolArray<uword>::addLongStreamOfWords(const uword *v,
+                                                const size_t number,
+                                                const bool negated) {
+  typedef BufferedRunningLengthWord<uword> BRLW;
+  size_t i = 0;
+  while (i < number) {
+    const size_t start = i;
+    // We check blocks of 16 words: compilers can vectorize the inner loop.
+    uword clean = 0;
+    while (i + 16 <= number) {
+      for (size_t k = 0; k < 16; ++k)
+        clean = static_cast<uword>(clean |
+                                   static_cast<uword>(BRLW::isClean(v[i + k])));
+      if (clean != 0)
+        break;
+      i += 16;
+    }
+    while ((i < number) && !BRLW::isClean(v[i]))
+      ++i;
+    addLongStreamOfDirtyWords(v + start, i - start, negated);
+    for (; (i < number) && BRLW::isClean(v[i]); ++i)
+      fastaddStreamOfEmptyWords((v[i] != 0) != negated, 1);
+  }
+}
+
+template <class uword>
 size_t EWAHBoolArray<uword>::addStreamOfNegatedDirtyWords(const uword *v,
                                                           const size_t number) {
   if (number == 0)
@@ -1096,8 +1228,8 @@ size_t EWAHBoolArray<uword>::addStreamOfNegatedDirtyWords(const uword *v,
   buffer.push_back(0);
   lastRLW = buffer.size() - 1;
   ++wordadded;
-  wordadded +=
-      addStreamOfDirtyWords(v + howmanywecanadd, number - howmanywecanadd);
+  wordadded += addStreamOfNegatedDirtyWords(v + howmanywecanadd,
+                                            number - howmanywecanadd);
   return wordadded;
 }
 
@@ -1146,7 +1278,10 @@ void fast_logicalor_tocontainer(size_t n, const EWAHBoolArray<uword> **inputs,
     return;
   }
   if (n == 1) {
-    container = *inputs[0];
+    // we go through logicalor so that the result is packed
+    EWAHBoolArray<uword> answer;
+    inputs[0]->logicalor(*inputs[0], answer);
+    container.swap(answer);
     return;
   }
   std::priority_queue<EWAHBoolArrayPtr> pq;
@@ -1198,7 +1333,7 @@ void EWAHBoolArray<uword>::logicalor(const EWAHBoolArray &a,
   EWAHBoolArrayRawIterator<uword> i = a.raw_iterator();
   EWAHBoolArrayRawIterator<uword> j = raw_iterator();
   if (!(i.hasNext() and j.hasNext())) { // hopefully this never happens...
-    container.setSizeInBits(sizeInBits());
+    container.padWithZeroes(sizeInBits());
     return;
   }
   // at this point, this should be safe:
@@ -1237,6 +1372,7 @@ void EWAHBoolArray<uword>::logicalor(const EWAHBoolArray &a,
   remaining.discharge(container);
   container.setSizeInBits(sizeInBits() > a.sizeInBits() ? sizeInBits()
                                                         : a.sizeInBits());
+  container.maskLastWord();
 }
 
 template <class uword>
@@ -1293,7 +1429,7 @@ void EWAHBoolArray<uword>::logicalxor(const EWAHBoolArray &a,
   EWAHBoolArrayRawIterator<uword> i = a.raw_iterator();
   EWAHBoolArrayRawIterator<uword> j = raw_iterator();
   if (!(i.hasNext() and j.hasNext())) { // hopefully this never happens...
-    container.setSizeInBits(sizeInBits());
+    container.padWithZeroes(sizeInBits());
     return;
   }
   // at this point, this should be safe:
@@ -1326,6 +1462,7 @@ void EWAHBoolArray<uword>::logicalxor(const EWAHBoolArray &a,
   remaining.discharge(container);
   container.setSizeInBits(sizeInBits() > a.sizeInBits() ? sizeInBits()
                                                         : a.sizeInBits());
+  container.maskLastWord();
 }
 
 template <class uword>
@@ -1387,7 +1524,7 @@ void EWAHBoolArray<uword>::logicaland(const EWAHBoolArray &a,
   EWAHBoolArrayRawIterator<uword> i = a.raw_iterator();
   EWAHBoolArrayRawIterator<uword> j = raw_iterator();
   if (!(i.hasNext() and j.hasNext())) { // hopefully this never happens...
-    container.setSizeInBits(sizeInBits());
+    container.padWithZeroes(sizeInBits());
     return;
   }
   // at this point, this should be safe:
@@ -1429,6 +1566,7 @@ void EWAHBoolArray<uword>::logicaland(const EWAHBoolArray &a,
   }
   container.setSizeInBits(sizeInBits() > a.sizeInBits() ? sizeInBits()
                                                         : a.sizeInBits());
+  container.maskLastWord();
   container.assertWordCount("logicaland");
 }
 
@@ -1442,11 +1580,11 @@ void EWAHBoolArray<uword>::logicalandnot(const EWAHBoolArray &a,
   EWAHBoolArrayRawIterator<uword> i = raw_iterator();
   EWAHBoolArrayRawIterator<uword> j = a.raw_iterator();
   if (!j.hasNext()) {  // the other fellow is empty
-    container = *this; // just copy, stupidly, the data
+    logicalandnot(EWAHBoolArray<uword>(), container);
     return;
   }
   if (!(i.hasNext())) { // hopefully this never happens...
-    container.setSizeInBits(sizeInBits());
+    container.padWithZeroes(sizeInBits());
     return;
   }
   // at this point, this should be safe:
@@ -1488,7 +1626,6 @@ void EWAHBoolArray<uword>::logicalandnot(const EWAHBoolArray &a,
   }
   if (rlwi.size() > 0) {
     rlwi.discharge(container);
-    container.setSizeInBits(sizeInBits());
   } else {
     while (rlwj.size() > 0) {
       container.addStreamOfEmptyWords(false, rlwj.size());
@@ -1496,8 +1633,10 @@ void EWAHBoolArray<uword>::logicalandnot(const EWAHBoolArray &a,
         break;
       }
     }
-    container.setSizeInBits(a.sizeInBits());
   }
+  container.setSizeInBits(sizeInBits() > a.sizeInBits() ? sizeInBits()
+                                                        : a.sizeInBits());
+  container.maskLastWord();
   container.assertWordCount("logicalandnot");
 }
 

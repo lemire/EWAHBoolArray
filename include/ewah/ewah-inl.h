@@ -317,6 +317,7 @@ template <class uword> void EWAHBoolArray<uword>::inplace_logicalnot() {
       addLiteralWord(maskbogus);
     }
   }
+  normalizeEncoding();
 }
 
 template <class uword> size_t EWAHBoolArray<uword>::numberOfWords() const {
@@ -419,8 +420,10 @@ void EWAHBoolArray<uword>::logicalnot(EWAHBoolArray &x) const {
   x.reset();
   x.buffer.reserve(buffer.size());
   EWAHBoolArrayRawIterator<uword> i = this->raw_iterator();
-  if (!i.hasNext())
+  if (!i.hasNext()) {
+    x.normalizeEncoding();
     return; // nothing to do
+  }
   while (true) {
     BufferedRunningLengthWord<uword> &rlw = i.next();
     if (i.hasNext()) {
@@ -430,7 +433,7 @@ void EWAHBoolArray<uword>::logicalnot(EWAHBoolArray &x) const {
       if (rlw.getNumberOfLiteralWords() > 0) {
         const uword *dw = i.dirtyWords();
         for (size_t k = 0; k < rlw.getNumberOfLiteralWords(); ++k) {
-          x.addLiteralWord(~dw[k]);
+          x.addWord(~dw[k]);
         }
       }
     } else {
@@ -455,7 +458,7 @@ void EWAHBoolArray<uword>::logicalnot(EWAHBoolArray &x) const {
                                     rlw.getRunningLength());
       const uword *dw = i.dirtyWords();
       for (size_t k = 0; k + 1 < rlw.getNumberOfLiteralWords(); ++k) {
-        x.addLiteralWord(~dw[k]);
+        x.addWord(~dw[k]);
       }
       const uword maskbogus =
           (this->sizeinbits % wordinbits != 0)
@@ -469,6 +472,7 @@ void EWAHBoolArray<uword>::logicalnot(EWAHBoolArray &x) const {
     }
   }
   x.sizeinbits = this->sizeinbits;
+  x.normalizeEncoding();
 }
 
 template <class uword>
@@ -639,21 +643,16 @@ size_t EWAHBoolArray<uword>::padWithZeroes(const size_t totalbits) {
 
   size_t missingbits = totalbits - sizeinbits;
 
-  RunningLengthWord<uword> rlw(buffer[lastRLW]);
-  if (rlw.getNumberOfLiteralWords() > 0) {
-    // Consume trailing zeroes of trailing literal word (past sizeinbits)
-    size_t remain = sizeinbits % wordinbits;
-    if (remain > 0) // Is last word partial?
-    {
-      size_t avail = wordinbits - remain;
-      if (avail > 0) {
-        if (missingbits > avail) {
-          missingbits -= avail;
-        } else {
-          missingbits = 0;
-        }
-        sizeinbits += avail;
-      }
+  // The last partial word is already stored, whether as a literal or as a run.
+  size_t remain = sizeinbits % wordinbits;
+  if (remain > 0) {
+    size_t avail = wordinbits - remain;
+    if (missingbits > avail) {
+      missingbits -= avail;
+      sizeinbits += avail;
+    } else {
+      sizeinbits += missingbits;
+      missingbits = 0;
     }
   }
 
@@ -714,6 +713,54 @@ EWAHBoolArrayIterator<uword> EWAHBoolArray<uword>::uncompress() const {
 template <class uword>
 EWAHBoolArrayRawIterator<uword> EWAHBoolArray<uword>::raw_iterator() const {
   return EWAHBoolArrayRawIterator<uword>(*this);
+}
+
+template <class uword> void EWAHBoolArray<uword>::normalizeEncoding() {
+  const size_t saved = sizeinbits;
+  if (saved == 0) {
+    reset();
+    return;
+  }
+  EWAHBoolArray<uword> packed;
+  packed.buffer.reserve(buffer.size());
+  EWAHBoolArrayRawIterator<uword> iterator = raw_iterator();
+  const size_t totalWords = (saved + wordinbits - 1) / wordinbits;
+  const bool lastPartial = (saved % wordinbits) != 0;
+  size_t wordIndex = 0;
+  while (iterator.hasNext() && (wordIndex < totalWords)) {
+    BufferedRunningLengthWord<uword> &rlw = iterator.next();
+    size_t rl = static_cast<size_t>(rlw.getRunningLength());
+    if (wordIndex + rl > totalWords)
+      rl = totalWords - wordIndex;
+    if (rl > 0) {
+      packed.fastaddStreamOfEmptyWords(rlw.getRunningBit(), rl);
+      wordIndex += rl;
+    }
+    const uword *dirty = iterator.dirtyWords();
+    for (uword k = 0;
+         (k < rlw.getNumberOfLiteralWords()) && (wordIndex < totalWords); ++k) {
+      uword word = dirty[k];
+      const bool isLast = lastPartial && (wordIndex == totalWords - 1);
+      if (isLast) {
+        const size_t used = saved % wordinbits;
+        const uword mask =
+            static_cast<uword>((static_cast<uword>(1) << used) - 1);
+        word = static_cast<uword>(word & mask);
+        if (word == 0)
+          packed.fastaddStreamOfEmptyWords(false, 1);
+        else
+          packed.addLiteralWord(word);
+      } else {
+        packed.addWord(word);
+      }
+      ++wordIndex;
+    }
+  }
+  if (wordIndex < totalWords)
+    packed.fastaddStreamOfEmptyWords(false, totalWords - wordIndex);
+  buffer.swap(packed.buffer);
+  lastRLW = packed.lastRLW;
+  sizeinbits = saved;
 }
 
 template <class uword>
@@ -1096,8 +1143,8 @@ size_t EWAHBoolArray<uword>::addStreamOfNegatedDirtyWords(const uword *v,
   buffer.push_back(0);
   lastRLW = buffer.size() - 1;
   ++wordadded;
-  wordadded +=
-      addStreamOfDirtyWords(v + howmanywecanadd, number - howmanywecanadd);
+  wordadded += addStreamOfNegatedDirtyWords(v + howmanywecanadd,
+                                            number - howmanywecanadd);
   return wordadded;
 }
 
@@ -1199,6 +1246,7 @@ void EWAHBoolArray<uword>::logicalor(const EWAHBoolArray &a,
   EWAHBoolArrayRawIterator<uword> j = raw_iterator();
   if (!(i.hasNext() and j.hasNext())) { // hopefully this never happens...
     container.setSizeInBits(sizeInBits());
+    container.normalizeEncoding();
     return;
   }
   // at this point, this should be safe:
@@ -1237,6 +1285,7 @@ void EWAHBoolArray<uword>::logicalor(const EWAHBoolArray &a,
   remaining.discharge(container);
   container.setSizeInBits(sizeInBits() > a.sizeInBits() ? sizeInBits()
                                                         : a.sizeInBits());
+  container.normalizeEncoding();
 }
 
 template <class uword>
@@ -1294,6 +1343,7 @@ void EWAHBoolArray<uword>::logicalxor(const EWAHBoolArray &a,
   EWAHBoolArrayRawIterator<uword> j = raw_iterator();
   if (!(i.hasNext() and j.hasNext())) { // hopefully this never happens...
     container.setSizeInBits(sizeInBits());
+    container.normalizeEncoding();
     return;
   }
   // at this point, this should be safe:
@@ -1326,6 +1376,7 @@ void EWAHBoolArray<uword>::logicalxor(const EWAHBoolArray &a,
   remaining.discharge(container);
   container.setSizeInBits(sizeInBits() > a.sizeInBits() ? sizeInBits()
                                                         : a.sizeInBits());
+  container.normalizeEncoding();
 }
 
 template <class uword>
@@ -1388,6 +1439,7 @@ void EWAHBoolArray<uword>::logicaland(const EWAHBoolArray &a,
   EWAHBoolArrayRawIterator<uword> j = raw_iterator();
   if (!(i.hasNext() and j.hasNext())) { // hopefully this never happens...
     container.setSizeInBits(sizeInBits());
+    container.normalizeEncoding();
     return;
   }
   // at this point, this should be safe:
@@ -1429,6 +1481,7 @@ void EWAHBoolArray<uword>::logicaland(const EWAHBoolArray &a,
   }
   container.setSizeInBits(sizeInBits() > a.sizeInBits() ? sizeInBits()
                                                         : a.sizeInBits());
+  container.normalizeEncoding();
   container.assertWordCount("logicaland");
 }
 
@@ -1443,10 +1496,12 @@ void EWAHBoolArray<uword>::logicalandnot(const EWAHBoolArray &a,
   EWAHBoolArrayRawIterator<uword> j = a.raw_iterator();
   if (!j.hasNext()) {  // the other fellow is empty
     container = *this; // just copy, stupidly, the data
+    container.normalizeEncoding();
     return;
   }
   if (!(i.hasNext())) { // hopefully this never happens...
     container.setSizeInBits(sizeInBits());
+    container.normalizeEncoding();
     return;
   }
   // at this point, this should be safe:
@@ -1488,7 +1543,6 @@ void EWAHBoolArray<uword>::logicalandnot(const EWAHBoolArray &a,
   }
   if (rlwi.size() > 0) {
     rlwi.discharge(container);
-    container.setSizeInBits(sizeInBits());
   } else {
     while (rlwj.size() > 0) {
       container.addStreamOfEmptyWords(false, rlwj.size());
@@ -1496,8 +1550,10 @@ void EWAHBoolArray<uword>::logicalandnot(const EWAHBoolArray &a,
         break;
       }
     }
-    container.setSizeInBits(a.sizeInBits());
   }
+  container.setSizeInBits(sizeInBits() > a.sizeInBits() ? sizeInBits()
+                                                        : a.sizeInBits());
+  container.normalizeEncoding();
   container.assertWordCount("logicalandnot");
 }
 

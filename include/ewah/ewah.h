@@ -683,6 +683,7 @@ private:
   void assertWordCount(std::string message) const;
   void correctWordCount();
   size_t numberOfWords() const;
+  void normalizeEncoding();
   // private because does not increment the size in bits
   // returns the number of words added (storage cost increase)
   inline size_t addLiteralWord(const uword newdata);

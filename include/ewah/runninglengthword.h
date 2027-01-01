@@ -439,12 +439,42 @@ public:
   uword getLiteralWordAt(size_t index) { return parent->dirtyWords()[index]; }
 
   void writeLiteralWords(size_t numWords, EWAHBoolArray<uword> &container) {
-    container.fastaddStreamOfDirtyWords(parent->dirtyWords(), numWords);
+    writePackedLiteralWords(numWords, container, false);
   }
 
   void writeNegatedLiteralWords(size_t numWords,
                                 EWAHBoolArray<uword> &container) {
-    container.addStreamOfNegatedDirtyWords(parent->dirtyWords(), numWords);
+    writePackedLiteralWords(numWords, container, true);
+  }
+
+  void writePackedLiteralWords(size_t numWords, EWAHBoolArray<uword> &container,
+                               bool negated) {
+    const uword ones = static_cast<uword>(~static_cast<uword>(0));
+    size_t i = 0;
+    while (i < numWords) {
+      uword word = getLiteralWordAt(i);
+      if (negated)
+        word = static_cast<uword>(~word);
+      if ((word == 0) || (word == ones)) {
+        container.addWord(word);
+        ++i;
+        continue;
+      }
+      size_t j = i + 1;
+      while (j < numWords) {
+        uword next = getLiteralWordAt(j);
+        if (negated)
+          next = static_cast<uword>(~next);
+        if ((next == 0) || (next == ones))
+          break;
+        ++j;
+      }
+      if (negated)
+        container.addStreamOfNegatedDirtyWords(parent->dirtyWords() + i, j - i);
+      else
+        container.fastaddStreamOfDirtyWords(parent->dirtyWords() + i, j - i);
+      i = j;
+    }
   }
 
   void discardRunningWords() { RunningLength = 0; }

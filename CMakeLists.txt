@@ -3,7 +3,7 @@ cmake_minimum_required(VERSION 3.5)
 project(EWAHBoolArray
   DESCRIPTION "A compressed bitmap class in C++"
   LANGUAGES CXX
-  VERSION 0.8.0
+  VERSION 0.9.0
 )
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
